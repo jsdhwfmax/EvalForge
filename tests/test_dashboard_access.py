@@ -19,16 +19,16 @@ def protected_dashboard(monkeypatch):
     monkeypatch.setattr(settings, "access_key", SecretStr(ACCESS_KEY))
     calls = []
 
-    def request(method, url, **kwargs):
+    def request(self, method, url, **kwargs):
         calls.append(kwargs)
         payload = (
-            {"database": "sqlite", "version": "test"}
+            {"status": "ok", "database": "sqlite", "version": "test"}
             if urlsplit(url).path == "/health"
             else []
         )
         return httpx.Response(200, json=payload, request=httpx.Request(method, url))
 
-    monkeypatch.setattr(httpx, "request", request)
+    monkeypatch.setattr(httpx.Client, "request", request)
     return AppTest.from_file(str(DASHBOARD), default_timeout=10), calls, settings
 
 
@@ -53,9 +53,37 @@ def test_dashboard_never_fetches_private_data_before_successful_sign_in(protecte
     sign_in(app, ACCESS_KEY)
     assert len(app.tabs) == 5
     assert len(calls) == 5
-    assert all(call["headers"]["Authorization"] == "Bearer " + ACCESS_KEY for call in calls)
+    assert "Authorization" not in calls[0]["headers"]
+    assert all(call["headers"]["Authorization"] == "Bearer " + ACCESS_KEY for call in calls[1:])
     assert "_access_key_input" not in app.session_state
     assert ACCESS_KEY not in repr(app.session_state)
+
+
+def test_login_timeout_allows_one_authenticated_retry(protected_dashboard, monkeypatch):
+    app, calls, _ = protected_dashboard
+    app.run()
+
+    def timeout(self, method, url, **kwargs):
+        calls.append(kwargs)
+        raise httpx.ConnectTimeout("private connection details")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(httpx.Client, "request", timeout)
+        sign_in(app, ACCESS_KEY)
+
+    assert len(calls) == 1
+    assert not app.tabs and not app.info
+    assert "timed out" in app.error[0].value
+    assert "private connection details" not in app.error[0].value
+    assert ACCESS_KEY not in app.error[0].value
+    calls.clear()
+    next(button for button in app.button if button.label == "Retry loading workspace").click().run()
+
+    assert not app.exception and not app.error
+    assert len(calls) == 5 and len(app.tabs) == 5
+    assert "Authorization" not in calls[0]["headers"]
+    assert all(call["headers"]["Authorization"] == "Bearer " + ACCESS_KEY for call in calls[1:])
+    assert any(item.value.startswith("No experiments yet") for item in app.info)
 
 
 def test_sign_out_clears_private_session_state_and_stops_data_fetching(protected_dashboard):

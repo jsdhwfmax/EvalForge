@@ -37,8 +37,13 @@ isolation are required. Send browser and external API traffic over HTTPS.
    server credentials. The dashboard does not need model credentials or direct
    database access.
 
+For a public Git URL without a connected Git provider, check each service's
+Deploys page after merging. If the new commit hasn't deployed, use **Manual
+Deploy → Deploy latest commit** on the API, verify it, then do the same for
+the dashboard. Confirm both live commit IDs match the reviewed revision.
+
 The API's `/health` checks its database connection. The dashboard's
-`/_stcore/health` checks its process. After deployment, verify all of the following:
+`/_stcore/health` checks its process. After deployment, verify the following.
 
 - Both health endpoints respond successfully over the provider's HTTPS URLs.
 - An unauthenticated request to `/api/v1/documents` returns HTTP 401.
@@ -46,6 +51,12 @@ The API's `/health` checks its database connection. The dashboard's
 - With the key, import a small dataset, create a local configuration, run an
   experiment, and inspect its report.
 - Restart the API service and confirm the dataset and experiment still exist.
+
+If the workspace cannot load, use **Retry loading workspace** after the API
+recovers. This reloads data and clears old gate decisions. If a submission
+times out, inspect the history before resubmitting. The server may already
+have saved it. The overview compares the latest completed run for each
+configuration and lists all attempts in the history.
 
 The Blueprint starts each container with `python -m evalforge.server api` or
 `python -m evalforge.server dashboard`. This launcher reads Render's `PORT`

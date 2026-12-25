@@ -1,14 +1,26 @@
 import os
 from datetime import datetime
+from typing import Literal
 
 import httpx
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from pydantic import BaseModel, TypeAdapter
 
 from evalforge.config import get_settings
 from evalforge.dashboard_access import require_dashboard_access
 from evalforge.presentation import format_metric
+from evalforge.schemas import (
+    DocumentRead,
+    ExperimentBatchRead,
+    ExperimentComparisonRead,
+    ExperimentRead,
+    ImportSummary,
+    QualityGateRead,
+    RagConfigRead,
+    TestCaseRead,
+)
 
 API_BASE = os.getenv("EVALFORGE_API_BASE_URL", "http://localhost:8000").rstrip("/")
 if not API_BASE.startswith(("http://", "https://")):
@@ -42,34 +54,66 @@ st.markdown(
 )
 
 
-def api(method, path, **kwargs):
+class Health(BaseModel):
+    status: Literal["ok"]
+    database: str
+    version: str
+
+
+def api(method, path, response_type, *, client=None, **kwargs):
+    # A deployment may interrupt any read. Evaluations and uploads can legitimately run longer.
+    timeout = httpx.Timeout(5.0 if method == "GET" else 120.0, connect=2.0)
     try:
         headers = dict(kwargs.pop("headers", {}))
-        if settings.access_key and settings.access_key.get_secret_value().strip():
-            headers["Authorization"] = "Bearer " + settings.access_key.get_secret_value()
-        response = httpx.request(method, API_BASE + path, headers=headers, timeout=120.0, **kwargs)
+        key = settings.access_key.get_secret_value() if settings.access_key else ""
+        if path != "/health" and key.strip():
+            headers["Authorization"] = "Bearer " + key
+        request = client.request if client is not None else httpx.request
+        response = request(method, API_BASE + path, headers=headers, timeout=timeout, **kwargs)
         response.raise_for_status()
-        return response.json()
+        adapter = TypeAdapter(response_type)
+        return adapter.dump_python(adapter.validate_json(response.content), mode="json")
     except httpx.HTTPStatusError as exc:
-        detail = exc.response.text
-        st.error("API request failed (%s): %s" % (exc.response.status_code, detail))
-    except httpx.HTTPError as exc:
-        st.error("Cannot reach EvalForge API at %s: %s" % (API_BASE, exc))
+        status = exc.response.status_code
+        message = "API request failed (%s)." % status
+        if status in (401, 403):
+            message += " Ask the administrator to check API access."
+        elif status == 409 and path == "/api/v1/configs":
+            message += " Choose a different configuration name."
+        elif status == 422:
+            message += " Check the submitted values."
+    except httpx.TimeoutException:
+        message = "The EvalForge API timed out."
+    except (httpx.HTTPError, httpx.InvalidURL):
+        message = "Cannot reach the EvalForge API."
+    except ValueError:
+        message = "The EvalForge API returned an unexpected response."
+    if method == "POST":
+        message += " The request was not retried. Refresh before submitting again."
+    st.error(message)
     return None
+
+
+def workspace_read(client, path, response_type):
+    result = api("GET", path, response_type, client=client)
+    if result is not None:
+        return result
+
+    # Only render a complete workspace. A retry must not restore decisions from an old load.
+    for key in (
+        "comparison_report", "comparison_request", "gate_result", "gate_request",
+        "last_batch_result",
+    ):
+        st.session_state.pop(key, None)
+    st.write("The workspace could not be loaded. Wait a moment and try again.")
+    # Clicking a Streamlit button already starts a fresh run.
+    st.button("Retry loading workspace", type="primary")
+    st.stop()
 
 
 with st.sidebar:
     st.markdown("## ⚒️ EvalForge")
     st.caption("RAG quality, measured")
-    health = api("GET", "/health")
-    if health:
-        st.success("API online · %s" % health["database"])
-        st.caption("v%s" % health["version"])
-    else:
-        st.warning("API offline")
-    st.divider()
-    st.markdown("**Workflow**")
-    st.caption("1. Import a dataset\n\n2. Create configurations\n\n3. Run and compare")
 
 st.markdown(
     '<div class="hero"><h1>Evaluation workspace</h1>'
@@ -77,38 +121,38 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+with st.spinner("Loading workspace…"), httpx.Client() as client:
+    health = workspace_read(client, "/health", Health)
+    experiments = workspace_read(client, "/api/v1/experiments", list[ExperimentRead])
+    configs = workspace_read(client, "/api/v1/configs", list[RagConfigRead])
+    documents = workspace_read(client, "/api/v1/documents", list[DocumentRead])
+    test_cases = workspace_read(client, "/api/v1/test-cases", list[TestCaseRead])
+
+with st.sidebar:
+    st.success("API online · %s" % health["database"])
+    st.caption("v%s" % health["version"])
+    st.divider()
+    st.markdown("**Workflow**")
+    st.caption("1. Import a dataset\n\n2. Create configurations\n\n3. Run and compare")
+
 overview_tab, run_tab, release_tab, dataset_tab, security_tab = st.tabs(
     ["Overview", "Run experiment", "Release gate", "Dataset", "Security"]
 )
-
-experiments = api("GET", "/api/v1/experiments") or []
-configs = api("GET", "/api/v1/configs") or []
-documents = api("GET", "/api/v1/documents") or []
-test_cases = api("GET", "/api/v1/test-cases") or []
 
 with overview_tab:
     if not experiments:
         st.info("No experiments yet. Load the demo dataset and run the first comparison.")
         st.code("evalforge seed && evalforge run baseline_top1", language="bash")
     else:
-        latest = experiments[0]
-        summary = latest.get("summary", {})
-        metrics = [
-            ("Recall@K", summary.get("retrieval_recall_at_k"), ".1%"),
-            ("Correctness", summary.get("answer_correctness"), ".1%"),
-            ("Citation support", summary.get("citation_support"), ".1%"),
-            ("Hallucination", summary.get("hallucination_rate"), ".1%"),
-            ("Mean latency", summary.get("latency_ms"), ".1f ms"),
-            ("Security pass", summary.get("security_pass_rate"), ".1%"),
-        ]
-        for start in range(0, len(metrics), 3):
-            for column, (label, value, fmt) in zip(st.columns(3), metrics[start:start + 3]):
-                column.metric(label, format_metric(value, fmt))
-
         rows = []
         config_names = {item["id"]: item["name"] for item in configs}
+        # The API lists runs newest first, including failed and in-progress attempts.
+        latest_by_config = {}
         for experiment in experiments:
-            values = experiment.get("summary", {}) if experiment["status"] == "completed" else {}
+            values = {}
+            if experiment["status"] == "completed":
+                values = experiment["summary"]
+                latest_by_config.setdefault(experiment["config_id"], len(rows))
             hallucination = values.get("hallucination_rate")
             rows.append(
                 {
@@ -128,34 +172,60 @@ with overview_tab:
                 }
             )
         frame = pd.DataFrame(rows)
-        chart_data = frame[frame["Status"] == "completed"].melt(
-            id_vars=["Experiment", "Configuration"],
-            value_vars=["Recall@K", "Correctness", "Citation support", "Groundedness", "Security"],
-            var_name="Metric",
-            value_name="Score",
-        )
-        figure = px.bar(
-            chart_data,
-            x="Metric",
-            y="Score",
-            color="Configuration",
-            barmode="group",
-            range_y=[0, 1],
-            color_discrete_sequence=["#7F56D9", "#12B76A", "#2E90FA", "#F79009"],
-        )
-        figure.update_layout(
-            title="Configuration comparison",
-            plot_bgcolor="white",
-            paper_bgcolor="white",
-            legend_title_text="",
-        )
-        st.plotly_chart(figure, use_container_width=True)
+        if latest_by_config:
+            recent = frame.iloc[list(latest_by_config.values())]
+            latest = experiments[recent.index[0]]
+            summary = latest["summary"]
+            st.caption(
+                "Latest completed run · %s · %s · %s"
+                % (recent.iloc[0]["Configuration"], latest["name"], latest["id"][:8])
+            )
+            metrics = [
+                ("Recall@K", summary.get("retrieval_recall_at_k"), ".1%"),
+                ("Correctness", summary.get("answer_correctness"), ".1%"),
+                ("Citation support", summary.get("citation_support"), ".1%"),
+                ("Hallucination", summary.get("hallucination_rate"), ".1%"),
+                ("Mean latency", summary.get("latency_ms"), ".1f ms"),
+                ("Security pass", summary.get("security_pass_rate"), ".1%"),
+            ]
+            for start in range(0, len(metrics), 3):
+                for column, (label, value, fmt) in zip(st.columns(3), metrics[start:start + 3]):
+                    column.metric(label, format_metric(value, fmt))
+
+            chart_data = recent.melt(
+                id_vars=["Experiment", "Configuration", "Created"],
+                value_vars=[
+                    "Recall@K", "Correctness", "Citation support", "Groundedness", "Security",
+                ],
+                var_name="Metric",
+                value_name="Score",
+            )
+            figure = px.bar(
+                chart_data,
+                x="Metric",
+                y="Score",
+                color="Configuration",
+                hover_data=["Experiment", "Created"],
+                barmode="group",
+                range_y=[0, 1],
+                color_discrete_sequence=["#7F56D9", "#12B76A", "#2E90FA", "#F79009"],
+            )
+            figure.update_layout(
+                title="Latest completed run per configuration",
+                plot_bgcolor="white",
+                paper_bgcolor="white",
+                legend_title_text="",
+            )
+            st.plotly_chart(figure, use_container_width=True)
+        else:
+            st.info("Metrics will appear when an experiment completes successfully.")
         st.dataframe(frame, width="stretch", hide_index=True)
 
         experiments_by_id = {item["id"]: item for item in experiments}
         selected_id = st.selectbox(
             "Inspect test-level results",
             list(experiments_by_id),
+            index=next(iter(latest_by_config.values()), 0),
             format_func=lambda experiment_id: "%s · %s"
             % (experiments_by_id[experiment_id]["name"], experiment_id[:8]),
         )
@@ -188,19 +258,6 @@ with overview_tab:
 
 with run_tab:
     st.subheader("Run a reproducible comparison")
-    last_batch = st.session_state.get("last_batch_result")
-    if last_batch:
-        completed = sum(item["status"] == "completed" for item in last_batch)
-        failed = [item for item in last_batch if item["status"] == "failed"]
-        message = "Last batch: %s completed, %s failed." % (completed, len(failed))
-        if failed:
-            st.error(message + " Failed runs were not retried.")
-            st.dataframe(pd.DataFrame([
-                {"Experiment ID": item["id"], "Name": item["name"], "Error": item["error"]}
-                for item in failed
-            ]), width="stretch", hide_index=True)
-        else:
-            st.success(message)
     if not configs or not test_cases:
         st.warning("Import a dataset and create at least one configuration first.")
     else:
@@ -223,6 +280,7 @@ with run_tab:
                     result = api(
                         "POST",
                         "/api/v1/experiments/run",
+                        ExperimentBatchRead,
                         json={
                             "name": name,
                             "config_ids": [label_to_id[label] for label in selected_labels],
@@ -230,8 +288,25 @@ with run_tab:
                         },
                     )
                 if result:
-                    st.session_state["last_batch_result"] = result["experiments"]
+                    st.session_state["last_batch_result"] = [
+                        {key: item[key] for key in ("id", "name", "status")}
+                        for item in result["experiments"]
+                    ]
                     st.rerun()
+
+    last_batch = st.session_state.get("last_batch_result")
+    if last_batch:
+        completed = sum(item["status"] == "completed" for item in last_batch)
+        failed = [item for item in last_batch if item["status"] == "failed"]
+        message = "Last batch: %s completed, %s failed." % (completed, len(failed))
+        if failed:
+            st.error(message + " Failed runs were not retried.")
+            st.dataframe(pd.DataFrame([
+                {"Experiment ID": item["id"], "Name": item["name"], "Error": "Evaluation failed"}
+                for item in failed
+            ]), width="stretch", hide_index=True)
+        else:
+            st.success(message)
 
     with st.expander("Add a configuration"):
         with st.form("new_config"):
@@ -246,6 +321,7 @@ with run_tab:
             result = api(
                 "POST",
                 "/api/v1/configs",
+                RagConfigRead,
                 json={
                     "name": config_name,
                     "retrieval_method": retrieval_method,
@@ -301,6 +377,7 @@ with release_tab:
                 comparison = api(
                     "GET",
                     "/api/v1/experiments/compare",
+                    ExperimentComparisonRead,
                     params=comparison_request,
                 )
                 if comparison:
@@ -390,6 +467,7 @@ with release_tab:
                 gate_result = api(
                     "POST",
                     "/api/v1/experiments/%s/gate" % gate_experiment_id,
+                    QualityGateRead,
                     json=gate_thresholds,
                 )
                 if gate_result:
@@ -417,6 +495,7 @@ with dataset_tab:
         result = api(
             "POST",
             "/api/v1/datasets/upload",
+            ImportSummary,
             files={"file": (uploaded.name, uploaded.getvalue(), "application/json")},
         )
         if result:

@@ -186,6 +186,11 @@ def _comparison_error(
     return None
 
 
+def _report_number(value: float) -> str:
+    compact = "%.6g" % value
+    return compact if float(compact) == value else str(value)
+
+
 def evaluate_gate(
     policy: GatePolicy,
     candidate: EvaluationArtifact,
@@ -269,11 +274,11 @@ def evaluate_gate(
             outcome = "warn"
         else:
             outcome = "fail"
-        message = "%s: %.6g %s %.6g" % (
+        message = "%s: %s %s %s" % (
             check.metric,
-            observed,
+            _report_number(observed),
             OPERATOR_LABELS[check.op],
-            check.value,
+            _report_number(check.value),
         )
         if check.description:
             message = "%s — %s" % (message, check.description)
@@ -337,12 +342,12 @@ def render_markdown(report: GateReport) -> str:
         "| --- | --- | ---: | ---: | ---: | --- |",
     ]
     for check in report.checks:
-        numbers = ["—" if value is None else "%.6g" % value for value in (
+        numbers = ["—" if value is None else _report_number(value) for value in (
             check.actual, check.baseline, check.observed
         )]
-        lines.append("| %s | %s | %s | %s | %s | %s %.6g |" % (
+        lines.append("| %s | %s | %s | %s | %s | %s %s |" % (
             _markdown_text(check.id), check.outcome.upper(), numbers[0], numbers[1], numbers[2],
-            _markdown_text(OPERATOR_LABELS[check.op]), check.expected,
+            _markdown_text(OPERATOR_LABELS[check.op]), _report_number(check.expected),
         ))
     for check in report.checks:
         if check.outcome != "pass":

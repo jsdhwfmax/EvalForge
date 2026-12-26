@@ -18,6 +18,7 @@ from evalforge.schemas import (
     ImportSummary,
     QualityGateRead,
     RagConfigRead,
+    WorkflowCheckRead,
     WorkspaceDetailRead,
     WorkspaceRead,
 )
@@ -170,6 +171,28 @@ with st.sidebar:
     st.divider()
     st.markdown("**Workflow**")
     st.caption("1. Import a dataset\n\n2. Create configurations\n\n3. Run and compare")
+    st.divider()
+    st.markdown("**Workflow check**")
+    st.caption("Runs two local evaluations in a temporary database. Your data stays unchanged.")
+    if st.button("Run workflow check"):
+        with st.spinner("Checking the evaluation workflow…"):
+            checks = api("POST", "/api/v1/workspace/self-check", WorkflowCheckRead)
+        if checks is not None:
+            if all(checks.values()):
+                st.success("Workflow check passed")
+            else:
+                st.error("Workflow check failed")
+            labels = {
+                "dataset_imported": "Dataset import",
+                "configs_created": "Two configurations",
+                "evaluations_completed": "Local evaluations",
+                "results_verified": "Saved answers and security results",
+                "comparison_verified": "Baseline comparison",
+                "gate_passed": "Candidate accepted",
+                "negative_control_blocked": "Weaker baseline blocked",
+            }
+            for field, label in labels.items():
+                st.caption(("✓ " if checks[field] else "✗ ") + label)
 
 overview_tab, run_tab, release_tab, dataset_tab, security_tab = st.tabs(
     ["Overview", "Run experiment", "Release gate", "Dataset", "Security"]

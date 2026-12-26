@@ -23,6 +23,7 @@ def protected_api(monkeypatch):
         ("GET", "/api/v1/configs", None),
         ("GET", "/api/v1/experiments", None),
         ("GET", "/api/v1/experiments/missing", None),
+        ("POST", "/api/v1/workspace/self-check", None),
         (
             "GET",
             "/api/v1/experiments/compare?baseline_id=old&candidate_id=new",

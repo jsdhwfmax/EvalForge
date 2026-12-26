@@ -21,11 +21,12 @@ isolation are required. Send browser and external API traffic over HTTPS.
    the chosen PostgreSQL plan supports pgvector and that the database user may
    create the extension. The blueprint uses PostgreSQL 16 and restricts database
    access to Render's private network.
-3. Retrieve `EVALFORGE_ACCESS_KEY` from the `evalforge-shared` environment group in
-   Render's settings and enter it in the dashboard sign-in form. Do not include
-   the key in URLs, source control, or screenshots. Rotate it by changing the group
-   value and redeploying both services; existing dashboard sessions must sign in
-   again with the new key.
+3. Check **Environment** on both services. If they define `EVALFORGE_ACCESS_KEY`
+   directly, those values take precedence over the `evalforge-shared` group.
+   Otherwise use the group's generated key. Enter the effective key in the
+   dashboard sign-in form. Keep it out of URLs, source control and screenshots.
+   Rotate the effective value on both services together and redeploy them.
+   Rotate any outdated group value before removing overrides.
 4. The production database starts empty. Import your own JSON dataset in the
    dashboard and create a local model configuration to run without model secrets.
    For an optional demonstration, run `evalforge seed` once in the API service's
@@ -44,20 +45,38 @@ the dashboard. Confirm both live commit IDs match the reviewed revision.
 For this upgrade, deploy the API first. The dashboard requires the new
 `/api/v1/workspace` routes. The previous dashboard still works with the updated API.
 
+## Verify a deployment
+
 The API's `/health` checks its database connection. The dashboard's
 `/_stcore/health` checks its process. After deployment, verify the following.
 
 - Both health endpoints respond successfully over the provider's HTTPS URLs.
 - Unauthenticated requests to `/api/v1/documents` and `/api/v1/workspace` return HTTP 401.
 - Dashboard visitors see a sign-in form before any dataset or experiments.
-- With the key, import a small dataset, create a local configuration, run an
-  experiment, and inspect its report.
-- Restart the API service and confirm the dataset and experiment still exist.
+- After signing in, choose **Run workflow check** in the sidebar. This calls
+  `POST /api/v1/workspace/self-check` with no input. It imports synthetic
+  data into a fresh in-memory SQLite database, creates two local configurations,
+  runs both, reads results back, compares them, and tests both gate outcomes.
+  Check all seven boolean fields when using the API directly. The temporary
+  database is disposed even on failure.
+- On a populated database, inspect an existing report and evaluate its release
+  gate. Restart the API service and verify the same data is still available.
+  Test real dataset uploads and new persistent runs only in a fresh test database.
 
-On a populated deployment, select an existing completed run and verify its
-answers and scores. Use **Retry loading results** if only the answer table
-fails. Changing the selected run reloads its details without resubmitting an
-evaluation.
+For an automated sign-in check, set `EVALFORGE_VERIFY_DASHBOARD=1` on the
+dashboard service for the verification deployment. It needs a configured
+access key and a reachable API. The launcher starts a session on the loopback
+interface, checks rejection of an invalid key, signs in with the configured
+key, checks the workspace, runs the isolated workflow, evaluates an existing
+completed run if available, and signs out. It compares displayed tables in
+memory and logs only stage names and outcomes. Check the dashboard log for
+`EvalForge dashboard verification PASSED` or `FAILED`. A successful session can
+report a failing release gate if the selected experiment missed a threshold.
+An empty history yields `release-gate=unavailable`. Reset the flag to `0`
+afterward to skip the check on future starts. Normal startup skips it by default.
+
+Use **Retry loading results** if only the answer table fails. Changing the
+selected run reloads its details without resubmitting an evaluation.
 
 If the workspace cannot load, use **Retry loading workspace** after the API
 recovers. This reloads data and clears old gate decisions. If a submission

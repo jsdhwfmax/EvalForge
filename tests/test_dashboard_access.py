@@ -24,7 +24,7 @@ def protected_dashboard(monkeypatch):
         payload = (
             {"status": "ok", "database": "sqlite", "version": "test"}
             if urlsplit(url).path == "/health"
-            else []
+            else {"experiments": [], "configs": [], "documents": [], "test_cases": []}
         )
         return httpx.Response(200, json=payload, request=httpx.Request(method, url))
 
@@ -52,7 +52,7 @@ def test_dashboard_never_fetches_private_data_before_successful_sign_in(protecte
 
     sign_in(app, ACCESS_KEY)
     assert len(app.tabs) == 5
-    assert len(calls) == 5
+    assert len(calls) == 2
     assert "Authorization" not in calls[0]["headers"]
     assert all(call["headers"]["Authorization"] == "Bearer " + ACCESS_KEY for call in calls[1:])
     assert "_access_key_input" not in app.session_state
@@ -80,7 +80,7 @@ def test_login_timeout_allows_one_authenticated_retry(protected_dashboard, monke
     next(button for button in app.button if button.label == "Retry loading workspace").click().run()
 
     assert not app.exception and not app.error
-    assert len(calls) == 5 and len(app.tabs) == 5
+    assert len(calls) == 2 and len(app.tabs) == 5
     assert "Authorization" not in calls[0]["headers"]
     assert all(call["headers"]["Authorization"] == "Bearer " + ACCESS_KEY for call in calls[1:])
     assert any(item.value.startswith("No experiments yet") for item in app.info)

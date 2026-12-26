@@ -87,13 +87,23 @@ import httpx
 with httpx.Client(base_url="http://127.0.0.1:" + os.environ["PORT"], timeout=10) as client:
     assert client.get("/health").json()["database"] == "postgresql"
     assert client.get("/api/v1/documents").status_code == 401
+    assert client.get("/api/v1/workspace").status_code == 401
+    assert client.get("/api/v1/workspace/experiments/missing").status_code == 401
     bad = client.get("/api/v1/documents", headers={"Authorization": "Bearer wrong"})
     assert bad.status_code == 401
     client.headers["Authorization"] = "Bearer " + os.environ["EVALFORGE_ACCESS_KEY"]
     for path in ["documents", "test-cases", "configs", "experiments"]:
         response = client.get("/api/v1/" + path)
         assert response.status_code == 200 and response.json(), path
-    assert client.get("/api/v1/experiments").json()[0]["status"] == "completed"
+    run = client.get("/api/v1/experiments").json()[0]
+    assert run["status"] == "completed"
+    workspace = client.get("/api/v1/workspace").raise_for_status().json()
+    latest = workspace["experiments"][0]
+    assert latest["id"] == run["id"] and "results" not in latest
+    assert "content" not in workspace["documents"][0]
+    detail = client.get("/api/v1/workspace/experiments/" + run["id"]).raise_for_status().json()
+    assert detail["results"] and len(detail["results"]) == len(run["results"])
+    assert all("raw" not in result for result in detail["results"])
 ''')
         print("Live API auth and PostgreSQL data persistence after API restart passed.")
         dashboard = start(
@@ -112,6 +122,7 @@ app.text_input(key="_access_key_input").set_value(os.environ["EVALFORGE_ACCESS_K
 next(button for button in app.button if button.label == "Sign in").click().run()
 assert not app.exception and not app.error and len(app.tabs) == 5
 assert any(item.value == "API online · postgresql" for item in app.success)
+assert any("Answer" in item.value.columns and not item.value.empty for item in app.dataframe)
 assert "_access_key_input" not in app.session_state
 ''')
         print("Dashboard health and authenticated UI against the live API passed.")

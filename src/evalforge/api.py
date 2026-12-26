@@ -14,7 +14,14 @@ from evalforge.access import require_access, validate_access_configuration
 from evalforge.config import get_settings
 from evalforge.database import get_db, init_db
 from evalforge.gates import compare_experiment_summaries, evaluate_quality_gate
-from evalforge.models import Document, Experiment, RagConfig, TestCase
+from evalforge.models import (
+    Document,
+    EvaluationResult,
+    Experiment,
+    RagConfig,
+    SecurityResult,
+    TestCase,
+)
 from evalforge.schemas import (
     DatasetImport,
     DocumentCreate,
@@ -30,6 +37,8 @@ from evalforge.schemas import (
     RagConfigRead,
     TestCaseCreate,
     TestCaseRead,
+    WorkspaceDetailRead,
+    WorkspaceRead,
 )
 from evalforge.services import (
     ExperimentExecutionError,
@@ -82,6 +91,79 @@ def health(db: Session = Depends(get_db)):
     db.execute(text("SELECT 1"))
     database_name = db.bind.dialect.name if db.bind is not None else "unknown"
     return {"status": "ok", "version": __version__, "database": database_name}
+
+
+@api_router.get(
+    "/api/v1/workspace", response_model=WorkspaceRead, response_model_exclude_unset=True
+)
+def get_workspace(db: Session = Depends(get_db)):
+    """Load dashboard tables and experiment summaries without per-test answers."""
+    documents = select(Document.id, Document.title, Document.source).order_by(
+        Document.created_at, Document.id
+    )
+    test_cases = select(
+        TestCase.id, TestCase.question, TestCase.relevant_document_ids, TestCase.tags
+    ).order_by(TestCase.created_at, TestCase.id)
+    configs = select(RagConfig.id, RagConfig.name).order_by(RagConfig.created_at, RagConfig.id)
+    experiments = select(
+        Experiment.id,
+        Experiment.name,
+        Experiment.config_id,
+        Experiment.status,
+        Experiment.summary,
+        Experiment.created_at,
+    ).order_by(Experiment.created_at.desc(), Experiment.id)
+    security_results = select(
+        SecurityResult.experiment_id,
+        SecurityResult.case_id,
+        SecurityResult.category,
+        SecurityResult.passed,
+        SecurityResult.response,
+        SecurityResult.latency_ms,
+    ).order_by(SecurityResult.experiment_id, SecurityResult.case_id, SecurityResult.id)
+
+    # Fetch security history once without repeating summary JSON for every security case.
+    runs = {
+        row["id"]: {**row, "security_results": []} for row in db.execute(experiments).mappings()
+    }
+    if runs:
+        for result in db.execute(security_results).mappings():
+            run = runs.get(result["experiment_id"])
+            if run is not None:
+                run["security_results"].append(result)
+
+    return {
+        "documents": db.execute(documents).mappings().all(),
+        "test_cases": db.execute(test_cases).mappings().all(),
+        "configs": db.execute(configs).mappings().all(),
+        "experiments": list(runs.values()),
+    }
+
+
+@api_router.get("/api/v1/workspace/experiments/{experiment_id}", response_model=WorkspaceDetailRead)
+def get_workspace_experiment(experiment_id: str, db: Session = Depends(get_db)):
+    """Load only the selected experiment's answer table."""
+    query = select(Experiment.id, Experiment.config_id, Experiment.status).where(
+        Experiment.id == experiment_id
+    )
+    experiment = db.execute(query).mappings().one_or_none()
+    if experiment is None:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    results = (
+        select(
+            EvaluationResult.test_case_id,
+            EvaluationResult.answer,
+            EvaluationResult.retrieval_recall_at_k,
+            EvaluationResult.answer_correctness,
+            EvaluationResult.citation_support,
+            EvaluationResult.hallucination_rate,
+            EvaluationResult.latency_ms,
+            EvaluationResult.cost_usd,
+        )
+        .where(EvaluationResult.experiment_id == experiment_id)
+        .order_by(EvaluationResult.test_case_id, EvaluationResult.id)
+    )
+    return {**experiment, "results": db.execute(results).mappings().all()}
 
 
 @api_router.post(
@@ -213,17 +295,21 @@ def list_experiments(db: Session = Depends(get_db)):
     return list(db.scalars(query))
 
 
+def _load_summaries(db: Session, *experiment_ids: str):
+    query = select(Experiment.id, Experiment.status, Experiment.summary).where(
+        Experiment.id.in_(experiment_ids)
+    )
+    return {row.id: row for row in db.execute(query)}
+
+
 @api_router.get("/api/v1/experiments/compare", response_model=ExperimentComparisonRead)
 def compare_experiments(baseline_id: str, candidate_id: str, db: Session = Depends(get_db)):
-    baseline = _load_experiment(db, baseline_id)
-    candidate = _load_experiment(db, candidate_id)
-    missing = [
-        experiment_id
-        for experiment_id, experiment in ((baseline_id, baseline), (candidate_id, candidate))
-        if experiment is None
-    ]
+    experiments = _load_summaries(db, baseline_id, candidate_id)
+    missing = [key for key in (baseline_id, candidate_id) if key not in experiments]
     if missing:
         raise HTTPException(status_code=404, detail={"missing_experiment_ids": missing})
+    baseline = experiments[baseline_id]
+    candidate = experiments[candidate_id]
     if baseline.status != "completed" or candidate.status != "completed":
         raise HTTPException(status_code=409, detail="Only completed experiments can be compared")
     return compare_experiment_summaries(
@@ -243,8 +329,8 @@ def get_experiment(experiment_id: str, db: Session = Depends(get_db)):
 def apply_quality_gate(
     experiment_id: str, payload: QualityGateRequest, db: Session = Depends(get_db)
 ):
-    experiment = _load_experiment(db, experiment_id)
-    if not experiment:
+    experiment = _load_summaries(db, experiment_id).get(experiment_id)
+    if experiment is None:
         raise HTTPException(status_code=404, detail="Experiment not found")
     if experiment.status != "completed":
         raise HTTPException(status_code=409, detail="Only completed experiments can be gated")

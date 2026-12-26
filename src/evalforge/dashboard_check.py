@@ -53,9 +53,11 @@ class _Page:
             self.password = element.text_input.id
         elif kind == "metric":
             self.metrics[element.metric.label] = element.metric.body
-        elif kind == "arrow_data_frame":
+        elif kind in ("arrow_data_frame", "dataframe"):
+            # Streamlit moved the Arrow payload inside Dataframe.arrow_data.
+            frame = getattr(element, kind)
+            data = frame.arrow_data.data if kind == "dataframe" else frame.data
             # Keep only a session-local digest of each nonempty workspace table.
-            data = element.arrow_data_frame.data
             table = pa.ipc.open_stream(data).read_all()
             if table.num_rows:
                 for marker in ("Answer", "Status", "Title", "Relevant docs", "Response", "metric"):
@@ -108,6 +110,8 @@ def _connect(port: int):
         except ConnectionRefusedError:
             time.sleep(0.5)
             continue
+        # An already-connected socket keeps its own timeout during the handshake.
+        transport.settimeout(30)
         ws = websocket.create_connection(
             f"ws://127.0.0.1:{port}/_stcore/stream",
             socket=transport, subprotocols=["streamlit"], redirect_limit=0, timeout=30,
@@ -147,6 +151,8 @@ def verify_dashboard(port: int) -> None:
             counts = {name: page.metrics[name] for name in fields}
             has_run = "Evaluate release gate" in page.buttons
             tables = page.tables
+            if not has_run and ("Answer" in tables or "Recall@K" in page.metrics):
+                raise RuntimeError
             if has_run and (
                 "Recall@K" not in page.metrics or not page.charts
                 or not {"Status", "Answer"} <= tables.keys()
@@ -170,9 +176,12 @@ def verify_dashboard(port: int) -> None:
                     raise RuntimeError
                 decision = page.decision
             stage = "workspace-integrity"
-            if any(page.metrics.get(k) != v for k, v in counts.items()) or any(
-                page.tables.get(k) != v for k, v in tables.items()
-            ):
+            # The button handler runs after the initial workspace read. A gate click
+            # fetches it again, but an empty workspace needs an explicit rerun.
+            if not has_run:
+                page = _submit(ws, page)
+            current = {k: v for k, v in page.tables.items() if k != "metric"}
+            if current != tables or any(page.metrics.get(k) != v for k, v in counts.items()):
                 raise RuntimeError
             stage = "sign-out"
             if not _submit(ws, page, "Sign out").locked():

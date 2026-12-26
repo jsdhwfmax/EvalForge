@@ -57,6 +57,27 @@ def test_dashboard_verifies_login_results_gate_and_sign_out(session):
     ]
 
 
+@pytest.mark.parametrize("added_history", [False, True])
+def test_empty_workspace_reloads_after_check(session, added_history):
+    empty = replace(
+        WORKSPACE,
+        buttons={"Sign out": "logout", "Run workflow check": "run"},
+        metrics={"Documents": "0", "Test cases": "0", "Configurations": "0"},
+        tables={},
+        charts=0,
+    )
+    refreshed = replace(empty, tables={"Response": b"added"}) if added_history else empty
+    output, calls = session([
+        LOCKED, replace(LOCKED, rejected=True), empty, replace(empty, checked=True),
+        refreshed, LOCKED,
+    ])
+    assert len(calls[4].args) == 2
+    if added_history:
+        assert "FAILED stage=workspace-integrity" in output
+    else:
+        assert "verification PASSED" in output and "release-gate=unavailable" in output
+
+
 @pytest.mark.parametrize(
     "index, page, stage",
     [
@@ -66,6 +87,7 @@ def test_dashboard_verifies_login_results_gate_and_sign_out(session):
         (2, replace(LOCKED, rejected=True), "sign-in"),
         (2, RuntimeError(KEY), "sign-in"),
         (2, replace(WORKSPACE, tabs={"Overview"}), "workspace"),
+        (2, replace(WORKSPACE, buttons={"Sign out": "logout"}), "workspace"),
         (2, replace(WORKSPACE, tables={"Status": b"s"}), "workspace"),
         (3, WORKSPACE, "isolated-workflow"),
         (3, replace(CHECKED, tables={**CHECKED.tables, "Answer": b"changed"}), "isolated-workflow"),
@@ -120,7 +142,11 @@ def test_page_detects_changed_answer_without_retaining_plaintext():
         with pa.ipc.new_stream(data, table.schema) as writer:
             writer.write_table(table)
         message = ForwardMsg()
-        message.delta.new_element.arrow_data_frame.data = data.getvalue().to_pybytes()
+        element = message.delta.new_element
+        if hasattr(element, "dataframe"):
+            element.dataframe.arrow_data.data = data.getvalue().to_pybytes()
+        else:
+            element.arrow_data_frame.data = data.getvalue().to_pybytes()
         previous = page.tables.get("Answer")
         page.read(message)
         assert page.tables["Answer"] != previous

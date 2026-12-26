@@ -125,6 +125,80 @@ class ExperimentRead(ORMModel):
     security_results: List[SecurityResultRead] = Field(default_factory=list)
 
 
+class WorkspaceDocument(BaseModel):
+    id: str
+    title: str
+    source: str
+
+
+class WorkspaceTestCase(BaseModel):
+    id: str
+    question: str
+    relevant_document_ids: List[str]
+    tags: List[str]
+
+
+class WorkspaceConfig(BaseModel):
+    id: str
+    name: str
+
+
+class WorkspaceSecurityResult(BaseModel):
+    case_id: str
+    category: str
+    passed: bool
+    response: str
+    latency_ms: float
+
+
+class WorkspaceSummary(BaseModel):
+    # Incomplete runs and older summaries can lack metrics or comparison identifiers.
+    retrieval_recall_at_k: Optional[float] = None
+    answer_correctness: Optional[float] = None
+    citation_support: Optional[float] = None
+    hallucination_rate: Optional[float] = None
+    security_pass_rate: Optional[float] = None
+    latency_ms: Optional[float] = None
+    total_cost_usd: Optional[float] = None
+    dataset_fingerprint: Optional[str] = None
+    metric_version: Optional[str] = None
+
+
+class WorkspaceExperiment(BaseModel):
+    id: str
+    name: str
+    config_id: str
+    status: str
+    summary: WorkspaceSummary
+    created_at: datetime
+    security_results: List[WorkspaceSecurityResult]
+
+
+class WorkspaceRead(BaseModel):
+    documents: List[WorkspaceDocument]
+    test_cases: List[WorkspaceTestCase]
+    configs: List[WorkspaceConfig]
+    experiments: List[WorkspaceExperiment]
+
+
+class WorkspaceEvaluationResult(BaseModel):
+    test_case_id: str
+    answer: str
+    retrieval_recall_at_k: float
+    answer_correctness: float
+    citation_support: float
+    hallucination_rate: float
+    latency_ms: float
+    cost_usd: float
+
+
+class WorkspaceDetailRead(BaseModel):
+    id: str
+    config_id: str
+    status: str
+    results: List[WorkspaceEvaluationResult]
+
+
 class DatasetImport(BaseModel):
     documents: List[DocumentCreate] = Field(default_factory=list)
     test_cases: List[TestCaseCreate] = Field(default_factory=list)

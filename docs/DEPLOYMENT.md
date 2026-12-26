@@ -41,16 +41,23 @@ For a public Git URL without a connected Git provider, check each service's
 Deploys page after merging. If the new commit hasn't deployed, use **Manual
 Deploy → Deploy latest commit** on the API, verify it, then do the same for
 the dashboard. Confirm both live commit IDs match the reviewed revision.
+For this upgrade, deploy the API first. The dashboard requires the new
+`/api/v1/workspace` routes. The previous dashboard still works with the updated API.
 
 The API's `/health` checks its database connection. The dashboard's
 `/_stcore/health` checks its process. After deployment, verify the following.
 
 - Both health endpoints respond successfully over the provider's HTTPS URLs.
-- An unauthenticated request to `/api/v1/documents` returns HTTP 401.
+- Unauthenticated requests to `/api/v1/documents` and `/api/v1/workspace` return HTTP 401.
 - Dashboard visitors see a sign-in form before any dataset or experiments.
 - With the key, import a small dataset, create a local configuration, run an
   experiment, and inspect its report.
 - Restart the API service and confirm the dataset and experiment still exist.
+
+On a populated deployment, select an existing completed run and verify its
+answers and scores. Use **Retry loading results** if only the answer table
+fails. Changing the selected run reloads its details without resubmitting an
+evaluation.
 
 If the workspace cannot load, use **Retry loading workspace** after the API
 recovers. This reloads data and clears old gate decisions. If a submission

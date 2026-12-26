@@ -325,6 +325,14 @@ configuration IDs are rejected before any run starts. Database failures remain e
 The dashboard keeps the completed/failed counts visible after refresh and excludes
 failed runs from score charts.
 
+For a compact history view, use `GET /api/v1/workspace`. It returns document
+titles and sources, test questions and labels, configuration names, experiment
+summaries and security history. Select a completed run in **Inspect test-level
+results** to fetch its answers and scores from
+`GET /api/v1/workspace/experiments/{experiment_id}`. Both routes use the same
+access controls as the full API. Use `GET /api/v1/experiments/{experiment_id}`
+when you also need citations, retrieved IDs or raw provider output.
+
 Import data:
 
 ```bash

@@ -7,9 +7,9 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 DASHBOARD = Path(__file__).resolve().parents[1] / "dashboard" / "app.py"
-WORKSPACE_READS = [
-    "/health", "/api/v1/experiments", "/api/v1/configs", "/api/v1/documents", "/api/v1/test-cases",
-]
+WORKSPACE = "/api/v1/workspace"
+WORKSPACE_READS = ["/health", WORKSPACE]
+DETAIL = WORKSPACE + "/experiments/"
 
 
 def widget(elements, label):
@@ -74,7 +74,22 @@ def dashboard(monkeypatch):
             )
         if isinstance(responses.get(path), httpx.RequestError):
             raise responses[path]
-        if path.endswith("/compare"):
+        if path == WORKSPACE:
+            result = {
+                "experiments": [
+                    {key: value for key, value in run.items() if key != "results"}
+                    for run in responses["/api/v1/experiments"]
+                ],
+                "documents": responses["/api/v1/documents"],
+                "configs": responses["/api/v1/configs"],
+                "test_cases": responses["/api/v1/test-cases"],
+            }
+            result = responses.get(WORKSPACE, result)
+        elif path.startswith(DETAIL):
+            run_id = path[len(DETAIL):]
+            result = next(item for item in responses["/api/v1/experiments"] if item["id"] == run_id)
+            result = {**result, **responses.get("detail_override", {})}
+        elif path.endswith("/compare"):
             result = {
                 "baseline_experiment_id": kwargs["params"]["baseline_id"],
                 "candidate_experiment_id": kwargs["params"]["candidate_id"],
@@ -182,7 +197,7 @@ def test_workspace_stops_at_first_failure_and_reloads_without_stale_data(dashboa
     widget(app.button, "Retry loading workspace").click().run()
 
     assert not app.exception and not app.error
-    assert [path for _, path, _ in calls] == WORKSPACE_READS
+    assert [path for _, path, _ in calls] == WORKSPACE_READS + [DETAIL + "first-run"]
     for method, _, kwargs in calls:
         assert method == "GET"
         assert kwargs["timeout"].connect <= 2 and kwargs["timeout"].read <= 5
@@ -192,16 +207,19 @@ def test_workspace_stops_at_first_failure_and_reloads_without_stale_data(dashboa
     assert not any(item.label == "Improvements" for item in app.metric)
 
 
-@pytest.mark.parametrize("payload", [None, {"detail": "private data"}, [{"id": "private data"}]])
+@pytest.mark.parametrize("payload", [
+    None, {"detail": "private data"}, {"documents": [], "configs": [], "experiments": []},
+    {"documents": [], "configs": [], "test_cases": [], "experiments": [{"id": "private data"}]},
+])
 def test_invalid_data_is_not_displayed_as_an_empty_workspace(dashboard, payload):
     app, calls, _, responses = dashboard
-    responses["/api/v1/experiments"] = payload
+    responses[WORKSPACE] = payload
     calls.clear()
 
     app.run()
 
     assert not app.exception and not app.tabs
-    assert [path for _, path, _ in calls] == ["/health", "/api/v1/experiments"]
+    assert [path for _, path, _ in calls] == WORKSPACE_READS
     assert "unexpected response" in app.error[0].value
     assert "private data" not in app.error[0].value
 
@@ -228,11 +246,54 @@ def test_run_timeout_never_replays_post_or_displays_previous_batch(dashboard):
 
 
 def test_duplicate_names_inspect_the_selected_experiment(dashboard):
-    app, _, _, _ = dashboard
+    app, calls, _, _ = dashboard
+    assert [path for _, path, _ in calls] == WORKSPACE_READS + [DETAIL + "first-run"]
+    calls.clear()
 
     widget(app.selectbox, "Inspect test-level results").set_value("second-run").run()
 
     assert not app.exception
+    assert [path for _, path, _ in calls] == WORKSPACE_READS + [DETAIL + "second-run"]
+    results = next(item.value for item in app.dataframe if "Answer" in item.value.columns)
+    assert list(results["Answer"]) == ["Answer from second-run"]
+
+
+def test_unfinished_experiment_does_not_request_details(dashboard):
+    app, calls, _, responses = dashboard
+    responses["/api/v1/experiments"][1]["status"] = "running"
+    calls.clear()
+    widget(app.selectbox, "Inspect test-level results").set_value("second-run").run()
+    assert not app.exception and not app.error
+    assert [path for _, path, _ in calls] == WORKSPACE_READS
+    assert not any("Answer" in item.value.columns for item in app.dataframe)
+
+
+@pytest.mark.parametrize("mismatch", [
+    {"id": "first-run"}, {"config_id": "another-config"}, {"status": "running"},
+    {"results": [{"answer": "private data"}]},
+])
+def test_malformed_or_mismatched_detail_cannot_replace_selected_answers(dashboard, mismatch):
+    app, _, _, responses = dashboard
+    responses["detail_override"] = mismatch
+    widget(app.selectbox, "Inspect test-level results").set_value("second-run").run()
+    assert not app.exception and app.error and app.tabs
+    assert "private data" not in app.error[0].value
+    assert not any("Answer" in item.value.columns for item in app.dataframe)
+
+
+def test_retry_results_preserves_selection_and_history_without_replaying_writes(dashboard):
+    app, calls, failures, _ = dashboard
+    failures.add(DETAIL + "second-run")
+    widget(app.selectbox, "Inspect test-level results").set_value("second-run").run()
+    assert not app.exception and "503" in app.error[0].value
+    assert any("Status" in item.value.columns for item in app.dataframe)
+    assert not any("Answer" in item.value.columns for item in app.dataframe)
+    calls.clear()
+    failures.clear()
+    widget(app.button, "Retry loading results").click().run()
+    assert not app.exception and not app.error
+    assert all(method == "GET" for method, _, _ in calls)
+    assert [path for _, path, _ in calls] == WORKSPACE_READS + [DETAIL + "second-run"]
     results = next(item.value for item in app.dataframe if "Answer" in item.value.columns)
     assert list(results["Answer"]) == ["Answer from second-run"]
 

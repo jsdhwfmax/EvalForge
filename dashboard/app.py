@@ -1,6 +1,7 @@
 import os
 from datetime import datetime
 from typing import Literal
+from urllib.parse import quote
 
 import httpx
 import pandas as pd
@@ -12,14 +13,13 @@ from evalforge.config import get_settings
 from evalforge.dashboard_access import require_dashboard_access
 from evalforge.presentation import format_metric
 from evalforge.schemas import (
-    DocumentRead,
     ExperimentBatchRead,
     ExperimentComparisonRead,
-    ExperimentRead,
     ImportSummary,
     QualityGateRead,
     RagConfigRead,
-    TestCaseRead,
+    WorkspaceDetailRead,
+    WorkspaceRead,
 )
 
 API_BASE = os.getenv("EVALFORGE_API_BASE_URL", "http://localhost:8000").rstrip("/")
@@ -111,6 +111,41 @@ def workspace_read(client, path, response_type):
     st.stop()
 
 
+def show_results(selected, test_cases):
+    if selected["status"] != "completed":
+        st.info("Select a completed experiment to inspect test-level results.")
+        return
+
+    detail = api(
+        "GET",
+        "/api/v1/workspace/experiments/" + quote(selected["id"], safe=""),
+        WorkspaceDetailRead,
+    )
+    if detail is None:
+        st.button("Retry loading results")
+        return
+    if any(detail[key] != selected[key] for key in ("id", "config_id", "status")):
+        st.error("The results do not match the selected experiment. Reload the workspace.")
+        st.button("Retry loading results")
+        return
+
+    questions = {item["id"]: item["question"] for item in test_cases}
+    rows = [
+        {
+            "Question": questions.get(result["test_case_id"], result["test_case_id"]),
+            "Answer": result["answer"],
+            "Recall@K": result["retrieval_recall_at_k"],
+            "Correctness": result["answer_correctness"],
+            "Citations": result["citation_support"],
+            "Hallucination": result["hallucination_rate"],
+            "Latency (ms)": round(result["latency_ms"], 2),
+            "Cost (USD)": result["cost_usd"],
+        }
+        for result in detail["results"]
+    ]
+    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+
+
 with st.sidebar:
     st.markdown("## ⚒️ EvalForge")
     st.caption("RAG quality, measured")
@@ -123,10 +158,11 @@ st.markdown(
 
 with st.spinner("Loading workspace…"), httpx.Client() as client:
     health = workspace_read(client, "/health", Health)
-    experiments = workspace_read(client, "/api/v1/experiments", list[ExperimentRead])
-    configs = workspace_read(client, "/api/v1/configs", list[RagConfigRead])
-    documents = workspace_read(client, "/api/v1/documents", list[DocumentRead])
-    test_cases = workspace_read(client, "/api/v1/test-cases", list[TestCaseRead])
+    workspace = workspace_read(client, "/api/v1/workspace", WorkspaceRead)
+    experiments = workspace["experiments"]
+    configs = workspace["configs"]
+    documents = workspace["documents"]
+    test_cases = workspace["test_cases"]
 
 with st.sidebar:
     st.success("API online · %s" % health["database"])
@@ -236,25 +272,10 @@ with overview_tab:
                 "Dataset fingerprint: `%s` · Metrics: `%s`"
                 % (
                     fingerprint,
-                    selected.get("summary", {}).get("metric_version", "unknown"),
+                    selected["summary"].get("metric_version") or "unknown",
                 )
             )
-        detail_rows = []
-        questions = {item["id"]: item["question"] for item in test_cases}
-        for result in selected.get("results", []):
-            detail_rows.append(
-                {
-                    "Question": questions.get(result["test_case_id"], result["test_case_id"]),
-                    "Answer": result["answer"],
-                    "Recall@K": result["retrieval_recall_at_k"],
-                    "Correctness": result["answer_correctness"],
-                    "Citations": result["citation_support"],
-                    "Hallucination": result["hallucination_rate"],
-                    "Latency (ms)": round(result["latency_ms"], 2),
-                    "Cost (USD)": result["cost_usd"],
-                }
-            )
-        st.dataframe(pd.DataFrame(detail_rows), width="stretch", hide_index=True)
+        show_results(selected, test_cases)
 
 with run_tab:
     st.subheader("Run a reproducible comparison")

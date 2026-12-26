@@ -15,6 +15,7 @@ from evalforge.gates import (
     render_junit,
     render_markdown,
     render_sarif,
+    render_terminal,
 )
 
 
@@ -133,6 +134,24 @@ def test_evidence_digests_are_deterministic_and_sensitive_to_input():
         modified_policy, candidate, artifact()
     ).evidence["policy_sha256"]
     assert first["candidate"]["run"]["source_revision"] == "abc123"
+
+
+def test_gate_reports_keep_a_cost_above_its_limit_distinct():
+    limit = GatePolicy(
+        checks=[GateCheck(id="cost", metric="total_cost_usd", op="lte", value=0.1234567)]
+    )
+    report = evaluate_gate(limit, artifact_from_summary({"total_cost_usd": 0.12345678}))
+    assert not report.passed
+    assert "0.12345678 <= 0.1234567" in render_terminal(report)
+    assert "| FAIL | 0.12345678 | — | 0.12345678 | &lt;= 0.1234567 |" in render_markdown(report)
+
+
+def test_gate_reports_show_a_delta_just_below_the_threshold():
+    report = evaluate_gate(policy(), artifact(0.85), artifact(0.9))
+    assert not report.passed
+    delta = 0.85 - 0.9
+    assert f"{delta} delta >= -0.05" in render_terminal(report)
+    assert f"| FAIL | 0.85 | 0.9 | {delta} | delta &gt;= -0.05 |" in render_markdown(report)
 
 
 def test_all_reports_carry_same_evidence_and_markdown_escapes_untrusted_text():

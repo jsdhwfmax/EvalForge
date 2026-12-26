@@ -27,6 +27,17 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             "streamlit", "run", "dashboard/app.py", "--server.address=0.0.0.0",
             "--server.port=" + str(port), "--server.headless=true",
         ]
+        if os.environ.get("EVALFORGE_VERIFY_DASHBOARD") == "1":
+            # Keep Streamlit in the foreground and let the check observe this instance.
+            import runpy
+            from threading import Thread
+
+            from evalforge.dashboard_check import verify_dashboard
+
+            Thread(target=verify_dashboard, args=(port,), daemon=True).start()
+            sys.argv = command
+            runpy.run_module("streamlit", run_name="__main__", alter_sys=True)
+            return
     # Replace this process so the server receives container termination signals.
     os.execv(sys.executable, [sys.executable, "-m", *command])
 

@@ -37,9 +37,11 @@ from evalforge.schemas import (
     RagConfigRead,
     TestCaseCreate,
     TestCaseRead,
+    WorkflowCheckRead,
     WorkspaceDetailRead,
     WorkspaceRead,
 )
+from evalforge.self_check import run_self_check
 from evalforge.services import (
     ExperimentExecutionError,
     create_config,
@@ -91,6 +93,15 @@ def health(db: Session = Depends(get_db)):
     db.execute(text("SELECT 1"))
     database_name = db.bind.dialect.name if db.bind is not None else "unknown"
     return {"status": "ok", "version": __version__, "database": database_name}
+
+
+@api_router.post("/api/v1/workspace/self-check", response_model=WorkflowCheckRead)
+def check_workflow():
+    """Exercise local evaluation and release decisions in an isolated, disposable database."""
+    try:
+        return WorkflowCheckRead.model_validate(run_self_check())
+    except Exception:
+        raise HTTPException(status_code=500, detail="Workflow check could not complete") from None
 
 
 @api_router.get(

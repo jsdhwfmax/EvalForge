@@ -125,6 +125,18 @@ class ExperimentRead(ORMModel):
     security_results: List[SecurityResultRead] = Field(default_factory=list)
 
 
+class WorkflowCheckRead(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    dataset_imported: bool
+    configs_created: bool
+    evaluations_completed: bool
+    results_verified: bool
+    comparison_verified: bool
+    gate_passed: bool
+    negative_control_blocked: bool
+
+
 class WorkspaceDocument(BaseModel):
     id: str
     title: str

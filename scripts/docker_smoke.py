@@ -108,10 +108,23 @@ with httpx.Client(base_url="http://127.0.0.1:" + os.environ["PORT"], timeout=10)
         print("Live API auth and PostgreSQL data persistence after API restart passed.")
         dashboard = start(
             "dashboard", "--env", "EVALFORGE_ENVIRONMENT", "--env", "EVALFORGE_ACCESS_KEY",
+            "--env", "EVALFORGE_VERIFY_DASHBOARD=1",
             "--env", "EVALFORGE_API_BASE_URL", "--env", "PORT=%s" % DASHBOARD_PORT,
             IMAGE, "python", "-m", "evalforge.server", "dashboard",
         )
         wait_http(dashboard, "http://127.0.0.1:%s/_stcore/health" % DASHBOARD_PORT)
+        deadline = time.monotonic() + 70
+        while time.monotonic() < deadline:
+            output = docker("logs", dashboard)
+            if "EvalForge dashboard verification FAILED" in output.stdout:
+                raise RuntimeError("Dashboard session verification failed")
+            if "EvalForge dashboard verification PASSED" in output.stdout:
+                assert "security=present isolated-workflow release-gate=PASS" in output.stdout
+                print("Dashboard sign-in, isolated workflow, release gate and sign-out passed.")
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("Dashboard session verification timed out")
         docker("exec", "-i", dashboard, "python", "-", source='''
 import os
 from streamlit.testing.v1 import AppTest

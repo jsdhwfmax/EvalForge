@@ -333,6 +333,12 @@ results** to fetch its answers and scores from
 access controls as the full API. Use `GET /api/v1/experiments/{experiment_id}`
 when you also need citations, retrieved IDs or raw provider output.
 
+To verify an installation, choose **Run workflow check** in the dashboard
+sidebar. It runs a small, reproducible comparison in a temporary database.
+The candidate must retrieve both required documents and the weaker baseline
+must fail the same gate. Your workspace stays unchanged. See the
+[deployment checks](docs/DEPLOYMENT.md#verify-a-deployment) for automated sign-in testing.
+
 Import data:
 
 ```bash

@@ -188,3 +188,29 @@ def test_promptfoo_loader_rejects_invalid_utf8_with_a_clear_cli_error(tmp_path):
     ])
     assert result.exit_code == 2
     assert "not valid UTF-8 JSON" in result.output
+
+
+@pytest.mark.parametrize(
+    "field", ["score", "latencyMs", "cost", "failureReason", "prompt", "completion"]
+)
+def test_promptfoo_oversized_integer_reports_validation_error(tmp_path, field):
+    payload = _payload()
+    if field in {"prompt", "completion"}:
+        payload["results"]["stats"]["tokenUsage"][field] = 10**400
+        field_path = "results.stats.tokenUsage.%s" % field
+    else:
+        payload["results"]["results"][0][field] = 10**400
+        field_path = "results.results[0].%s" % field
+
+    with pytest.raises(ValueError, match="finite number") as exc:
+        promptfoo_artifact_from_export(payload)
+    assert field_path in str(exc.value)
+
+    path = tmp_path / "export.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    output = tmp_path / "artifact.json"
+    result = CliRunner().invoke(app, ["import", "promptfoo", str(path), "--output", str(output)])
+    assert result.exit_code == 2, result.output
+    # Rich can wrap the diagnostic between words in narrow terminals.
+    assert "finite" in result.output and "number" in result.output
+    assert not output.exists()

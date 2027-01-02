@@ -35,7 +35,10 @@ def _nonempty_string(value: Any, path: str) -> str:
 def _finite_number(value: Any, path: str, *, nonnegative: bool = False) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("promptfoo %s must be a finite number" % path)
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ValueError("promptfoo %s must be a finite number" % path) from exc
     if not math.isfinite(number):
         raise ValueError("promptfoo %s must be a finite number" % path)
     if nonnegative and number < 0:
